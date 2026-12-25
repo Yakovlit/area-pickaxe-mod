@@ -1,0 +1,507 @@
+name: Build Area Pickaxe Mod (1.21.10)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Create mod project files
+        run: |
+          mkdir -p src/main/java/com/example/areapickaxe/item
+          mkdir -p src/main/java/com/example/areapickaxe/event
+          mkdir -p src/main/resources/assets/areapickaxe/items
+          mkdir -p src/main/resources/assets/areapickaxe/models/item
+          mkdir -p src/main/resources/assets/areapickaxe/lang
+          mkdir -p src/main/resources/data/minecraft/tags/item
+          mkdir -p src/main/resources/data/areapickaxe/recipe
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  maven {
+                      name = 'Fabric'
+                      url = 'https://maven.fabricmc.net/'
+                  }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx3G
+          org.gradle.parallel=true
+
+          minecraft_version=1.21.10
+          yarn_mappings=1.21.10+build.3
+          loader_version=0.17.3
+          fabric_version=0.138.4+1.21.10
+
+          mod_version=1.0.0
+          maven_group=com.example
+          archives_base_name=area-pickaxe-mod
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'fabric-loom' version '1.11.8'
+          }
+
+          version = project.mod_version
+          group = project.maven_group
+
+          base {
+              archivesName = project.archives_base_name
+          }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+
+              filesMatching("fabric.mod.json") {
+                  expand "version": inputs.properties.version
+              }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              it.options.release = 21
+          }
+
+          java {
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/fabric.mod.json
+          {
+            "schemaVersion": 1,
+            "id": "areapickaxe",
+            "version": "${version}",
+            "name": "Area Pickaxe Mod",
+            "description": "Adds 5x5 and 10x10 area mining pickaxes.",
+            "authors": [
+              "You"
+            ],
+            "license": "MIT",
+            "environment": "*",
+            "entrypoints": {
+              "main": [
+                "com.example.areapickaxe.AreaPickaxeMod"
+              ]
+            },
+            "depends": {
+              "fabricloader": ">=0.17.2",
+              "minecraft": "~1.21.10",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/example/areapickaxe/AreaPickaxeMod.java
+          package com.example.areapickaxe;
+
+          import com.example.areapickaxe.event.AreaMiningHandler;
+          import com.example.areapickaxe.item.ModItems;
+          import net.fabricmc.api.ModInitializer;
+          import org.slf4j.Logger;
+          import org.slf4j.LoggerFactory;
+
+          public class AreaPickaxeMod implements ModInitializer {
+              public static final String MOD_ID = "areapickaxe";
+              public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
+
+              @Override
+              public void onInitialize() {
+                  ModItems.registerModItems();
+                  AreaMiningHandler.register();
+                  LOGGER.info("Area Pickaxe Mod (5x5 & 10x10) initialized!");
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/example/areapickaxe/item/AreaPickaxeItem.java
+          package com.example.areapickaxe.item;
+
+          import net.minecraft.component.type.TooltipDisplayComponent;
+          import net.minecraft.item.Item;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.item.tooltip.TooltipType;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.Formatting;
+
+          import java.util.function.Consumer;
+
+          public class AreaPickaxeItem extends Item {
+              private final int miningSize;
+
+              public AreaPickaxeItem(int miningSize, Settings settings) {
+                  super(settings);
+                  this.miningSize = miningSize;
+              }
+
+              public int getMiningSize() {
+                  return this.miningSize;
+              }
+
+              @Override
+              @SuppressWarnings("deprecation")
+              public void appendTooltip(
+                      ItemStack stack,
+                      TooltipContext context,
+                      TooltipDisplayComponent displayComponent,
+                      Consumer<Text> textConsumer,
+                      TooltipType type
+              ) {
+                  textConsumer.accept(
+                          Text.translatable("tooltip.areapickaxe.area", this.miningSize, this.miningSize)
+                                  .formatted(Formatting.AQUA)
+                  );
+                  textConsumer.accept(
+                          Text.translatable("tooltip.areapickaxe.sneak")
+                                  .formatted(Formatting.GRAY)
+                  );
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/example/areapickaxe/item/ModItems.java
+          package com.example.areapickaxe.item;
+
+          import com.example.areapickaxe.AreaPickaxeMod;
+          import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
+          import net.minecraft.item.Item;
+          import net.minecraft.item.ItemGroups;
+          import net.minecraft.item.ToolMaterial;
+          import net.minecraft.registry.Registries;
+          import net.minecraft.registry.Registry;
+          import net.minecraft.registry.RegistryKey;
+          import net.minecraft.registry.RegistryKeys;
+          import net.minecraft.util.Identifier;
+          import net.minecraft.util.Rarity;
+
+          import java.util.function.Function;
+
+          public class ModItems {
+              public static final Item PICKAXE_5X5 = register(
+                      "pickaxe_5x5",
+                      settings -> new AreaPickaxeItem(5, settings),
+                      new Item.Settings()
+                              .pickaxe(ToolMaterial.DIAMOND, 1.0F, -2.8F)
+                              .maxDamage(5000)
+                              .rarity(Rarity.RARE)
+              );
+
+              public static final Item PICKAXE_10X10 = register(
+                      "pickaxe_10x10",
+                      settings -> new AreaPickaxeItem(10, settings),
+                      new Item.Settings()
+                              .pickaxe(ToolMaterial.NETHERITE, 1.0F, -2.8F)
+                              .maxDamage(15000)
+                              .fireproof()
+                              .rarity(Rarity.EPIC)
+              );
+
+              private static Item register(String name, Function<Item.Settings, Item> factory, Item.Settings settings) {
+                  Identifier id = Identifier.of(AreaPickaxeMod.MOD_ID, name);
+                  RegistryKey<Item> key = RegistryKey.of(RegistryKeys.ITEM, id);
+                  Item item = factory.apply(settings.registryKey(key));
+                  return Registry.register(Registries.ITEM, key, item);
+              }
+
+              public static void registerModItems() {
+                  ItemGroupEvents.modifyEntriesEvent(ItemGroups.TOOLS).register(entries -> {
+                      entries.add(PICKAXE_5X5);
+                      entries.add(PICKAXE_10X10);
+                  });
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/com/example/areapickaxe/event/AreaMiningHandler.java
+          package com.example.areapickaxe.event;
+
+          import com.example.areapickaxe.item.AreaPickaxeItem;
+          import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+          import net.minecraft.block.BlockState;
+          import net.minecraft.block.FluidBlock;
+          import net.minecraft.block.entity.BlockEntity;
+          import net.minecraft.entity.player.PlayerEntity;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.server.network.ServerPlayerEntity;
+          import net.minecraft.util.hit.BlockHitResult;
+          import net.minecraft.util.hit.HitResult;
+          import net.minecraft.util.math.BlockPos;
+          import net.minecraft.util.math.Direction;
+          import net.minecraft.world.World;
+
+          import java.util.ArrayList;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Set;
+          import java.util.UUID;
+
+          public class AreaMiningHandler {
+              private static final Set<UUID> ACTIVE_MINERS = new HashSet<>();
+
+              public static void register() {
+                  PlayerBlockBreakEvents.BEFORE.register(AreaMiningHandler::onBeforeBlockBreak);
+              }
+
+              private static boolean onBeforeBlockBreak(
+                      World world,
+                      PlayerEntity player,
+                      BlockPos originPos,
+                      BlockState originState,
+                      BlockEntity blockEntity
+              ) {
+                  if (world.isClient() || !(player instanceof ServerPlayerEntity serverPlayer)) {
+                      return true;
+                  }
+
+                  if (ACTIVE_MINERS.contains(serverPlayer.getUuid())) {
+                      return true;
+                  }
+
+                  if (serverPlayer.isSneaking()) {
+                      return true;
+                  }
+
+                  ItemStack mainHandStack = serverPlayer.getMainHandStack();
+                  if (!(mainHandStack.getItem() instanceof AreaPickaxeItem areaPickaxe)) {
+                      return true;
+                  }
+
+                  if (!serverPlayer.isCreative() && !mainHandStack.isSuitableFor(originState)) {
+                      return true;
+                  }
+
+                  float originHardness = originState.getHardness(world, originPos);
+                  Direction hitSide = getHitSide(serverPlayer);
+                  int size = areaPickaxe.getMiningSize();
+                  List<BlockPos> targets = getBlocksInArea(originPos, hitSide, size);
+
+                  ACTIVE_MINERS.add(serverPlayer.getUuid());
+                  try {
+                      for (BlockPos targetPos : targets) {
+                          if (targetPos.equals(originPos)) {
+                              continue;
+                          }
+
+                          ItemStack currentStack = serverPlayer.getMainHandStack();
+                          if (currentStack.isEmpty() || !(currentStack.getItem() instanceof AreaPickaxeItem)) {
+                              break;
+                          }
+
+                          if (!serverPlayer.isCreative()
+                                  && currentStack.isDamageable()
+                                  && currentStack.getDamage() >= currentStack.getMaxDamage() - 1) {
+                              break;
+                          }
+
+                          BlockState targetState = world.getBlockState(targetPos);
+                          if (targetState.isAir() || targetState.getBlock() instanceof FluidBlock) {
+                              continue;
+                          }
+
+                          float targetHardness = targetState.getHardness(world, targetPos);
+                          if (targetHardness < 0.0F) {
+                              continue;
+                          }
+
+                          if (!serverPlayer.isCreative()) {
+                              if (!currentStack.isSuitableFor(targetState)) {
+                                  continue;
+                              }
+                              if (originHardness >= 0.0F && targetHardness > originHardness * 5.0F + 2.0F) {
+                                  continue;
+                              }
+                          }
+
+                          serverPlayer.interactionManager.tryBreakBlock(targetPos);
+                      }
+                  } finally {
+                      ACTIVE_MINERS.remove(serverPlayer.getUuid());
+                  }
+
+                  return true;
+              }
+
+              private static Direction getHitSide(ServerPlayerEntity player) {
+                  double reach = player.getBlockInteractionRange() + 1.0;
+                  HitResult hit = player.raycast(reach, 0.0F, false);
+                  if (hit.getType() == HitResult.Type.BLOCK && hit instanceof BlockHitResult blockHit) {
+                      return blockHit.getSide();
+                  }
+                  float pitch = player.getPitch();
+                  if (pitch > 45.0F) {
+                      return Direction.UP;
+                  } else if (pitch < -45.0F) {
+                      return Direction.DOWN;
+                  }
+                  return player.getHorizontalFacing().getOpposite();
+              }
+
+              private static List<BlockPos> getBlocksInArea(BlockPos origin, Direction side, int size) {
+                  List<BlockPos> positions = new ArrayList<>(size * size);
+                  int min = -(size - 1) / 2;
+                  int max = min + size - 1;
+
+                  Direction.Axis axis = side.getAxis();
+                  for (int a = min; a <= max; a++) {
+                      for (int b = min; b <= max; b++) {
+                          BlockPos pos = switch (axis) {
+                              case Y -> origin.add(a, 0, b);
+                              case Z -> origin.add(a, b, 0);
+                              case X -> origin.add(0, b, a);
+                          };
+                          positions.add(pos);
+                      }
+                  }
+                  return positions;
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/assets/areapickaxe/items/pickaxe_5x5.json
+          {
+            "model": {
+              "type": "minecraft:model",
+              "model": "areapickaxe:item/pickaxe_5x5"
+            }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/assets/areapickaxe/items/pickaxe_10x10.json
+          {
+            "model": {
+              "type": "minecraft:model",
+              "model": "areapickaxe:item/pickaxe_10x10"
+            }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/assets/areapickaxe/models/item/pickaxe_5x5.json
+          {
+            "parent": "minecraft:item/handheld",
+            "textures": {
+              "layer0": "minecraft:item/diamond_pickaxe"
+            }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/assets/areapickaxe/models/item/pickaxe_10x10.json
+          {
+            "parent": "minecraft:item/handheld",
+            "textures": {
+              "layer0": "minecraft:item/netherite_pickaxe"
+            }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/assets/areapickaxe/lang/ru_ru.json
+          {
+            "item.areapickaxe.pickaxe_5x5": "Кирка 5×5",
+            "item.areapickaxe.pickaxe_10x10": "Кирка 10×10",
+            "tooltip.areapickaxe.area": "Копает область %sx%s",
+            "tooltip.areapickaxe.sneak": "Зажмите Shift, чтобы копать 1×1"
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/assets/areapickaxe/lang/en_us.json
+          {
+            "item.areapickaxe.pickaxe_5x5": "5x5 Area Pickaxe",
+            "item.areapickaxe.pickaxe_10x10": "10x10 Area Pickaxe",
+            "tooltip.areapickaxe.area": "Mines a %sx%s area",
+            "tooltip.areapickaxe.sneak": "Hold Shift to mine 1x1"
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/data/minecraft/tags/item/pickaxes.json
+          {
+            "replace": false,
+            "values": [
+              "areapickaxe:pickaxe_5x5",
+              "areapickaxe:pickaxe_10x10"
+            ]
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/data/areapickaxe/recipe/pickaxe_5x5.json
+          {
+            "type": "minecraft:crafting_shaped",
+            "category": "equipment",
+            "pattern": [
+              "DDD",
+              " P ",
+              " S "
+            ],
+            "key": {
+              "D": "minecraft:diamond_block",
+              "P": "minecraft:diamond_pickaxe",
+              "S": "minecraft:stick"
+            },
+            "result": {
+              "id": "areapickaxe:pickaxe_5x5",
+              "count": 1
+            }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/data/areapickaxe/recipe/pickaxe_10x10.json
+          {
+            "type": "minecraft:crafting_shaped",
+            "category": "equipment",
+            "pattern": [
+              "NNN",
+              " P ",
+              " B "
+            ],
+            "key": {
+              "N": "minecraft:netherite_ingot",
+              "P": "areapickaxe:pickaxe_5x5",
+              "B": "minecraft:blaze_rod"
+            },
+            "result": {
+              "id": "areapickaxe:pickaxe_10x10",
+              "count": 1
+            }
+          }
+          EOF
+
+      - name: Setup Gradle 8.14.3
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.14.3'
+
+      - name: Build mod JAR
+        run: |
+          gradle build --no-daemon
+          ls -la build/libs
+
+      - name: Upload ready JAR
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/libs/area-pickaxe-mod-1.0.0.jar
+          archive: false
+          if-no-files-found: error
